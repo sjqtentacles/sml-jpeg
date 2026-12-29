@@ -151,6 +151,11 @@ fun run () = let
   val () = checkBool "segments" (true, triples filled = [(0xD8,0,0), (0xC0,3,17), (0xDA,25,8)])
   val () = checkBool "segments without fill"
              (true, triples img = [(0xD8,0,0), (0xE0,2,16), (0xC0,20,17), (0xDA,39,8)])
+  (* the marker byte of APP0 is damaged; its payload must not hide the frame *)
+  val damaged = bytes (soi @ [0xFF,0xFF] @ List.drop (app0, 2) @ sof0 @ sos @ eoi)
+  val () = checkBool "0xFF 0x00 is not a marker"
+             (true, triples damaged = [(0xD8,0,0), (0xC0,20,17), (0xDA,39,8)])
+  val () = checkBool "0xFF 0x00 does not hide the frame" (true, J.dimensions damaged = SOME (320, 240))
   val () = checkString "only fill bytes" (noSOF, failure (soi @ [0xFF,0xFF,0xFF]))
 
   val () = section "headers end at EOI and SOS"

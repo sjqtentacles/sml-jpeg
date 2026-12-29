@@ -25,10 +25,12 @@ struct
   (* ---- core marker walk ---- *)
 
   (* The next marker at or after i, with the offset of its 0xFF. Any number of
-     0xFF fill bytes may precede a marker (T.81 B.1.1.2). *)
+     0xFF fill bytes may precede a marker, and 0xFF 0x00 is a stuffed data byte,
+     not a marker (T.81 B.1.1.2, B.1.1.5). *)
   fun nextMarker v i =
     if i + 1 >= Word8Vector.length v then NONE
-    else if byte v i <> 0xFF orelse byte v (i + 1) = 0xFF then nextMarker v (i + 1)
+    else if byte v i <> 0xFF orelse byte v (i + 1) = 0xFF orelse byte v (i + 1) = 0
+    then nextMarker v (i + 1)
     else SOME (byte v (i + 1), i)
 
   (* Marker and offset of the first SOF whose header fields are all present.
