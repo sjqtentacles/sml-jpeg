@@ -101,4 +101,95 @@ fun run () = let
   val () = checkRaises "jpeg without SOF raises"
              (fn () => J.decodeBaseline (bytes [0xFF,0xD8,0xFF,0xD9]))
 
+
+  val soi = [0xFF,0xD8]
+  val eoi = [0xFF,0xD9]
+  fun text s = List.map Char.ord (String.explode s)
+  fun seg marker payload =
+    let val len = 2 + List.length payload
+    in [0xFF, marker, len div 256, len mod 256] @ payload end
+  (* the message of the Fail raised by decodeBaseline, or a note of what else *)
+  fun failure ws =
+    (ignore (J.decodeBaseline (bytes ws)); "no exception")
+    handle Fail m => m | _ => "not Fail"
+  fun triples v = List.map (fn { marker, offset, length } => (marker, offset, length)) (J.segments v)
+  val noSOF = "no SOF marker found"
+
+  val () = section "truncated segments"
+  val () = checkBool "jfif, header only" (true, J.jfif (bytes [0xFF,0xD8,0xFF,0xE0,0x00,0x10]) = NONE)
+  val () = checkBool "jfif, one byte short of yDensity"
+             (true, J.jfif (bytes (soi @ List.take (app0, 15))) = NONE)
+  val () = checkBool "jfif, density complete" (true, Option.isSome (J.jfif (bytes (soi @ List.take (app0, 16)))))
+  val () = checkBool "comment cut by end of file"
+             (true, J.comment (bytes [0xFF,0xD8,0xFF,0xFE,0x00,0x05,0x68]) = NONE)
+  val () = checkBool "comment with length 0"
+             (true, J.comment (bytes (soi @ [0xFF,0xFE,0x00,0x00] @ sof0)) = NONE)
+  val () = checkBool "empty comment" (true, J.comment (bytes (soi @ seg 0xFE [] @ sof0)) = SOME "")
+  val () = checkString "decodeBaseline, no length field" (noSOF, failure [0xFF,0xD8,0xFF,0xE0])
+  val () = checkString "decodeBaseline, half a length field" (noSOF, failure [0xFF,0xD8,0xFF,0xE0,0x00])
+  val () = checkString "decodeBaseline, length under 2" ("bad segment length", failure (soi @ [0xFF,0xE0,0x00,0x01]))
+  (* no reader may raise, and decodeBaseline only Fail, on any prefix *)
+  fun total ws =
+    let
+      val v = bytes ws
+      val fi = J.frameInfo v
+    in
+      ignore (J.jfif v); ignore (J.comment v); ignore (J.exifOrientation v); ignore (J.segments v);
+      (ignore (J.decodeBaseline v) handle Fail _ => ());
+      J.dimensions v = Option.map (fn f => (#width f, #height f)) fi
+    end
+    handle _ => false
+  val everything = soi @ app0 @ com @ app1 @ sof0 @ sos @ eoi
+  val () = checkBool "every prefix of a file is handled"
+             (true, List.all (fn k => total (List.take (everything, k)))
+                      (List.tabulate (List.length everything + 1, fn k => k)))
+
+  val () = section "fill bytes before a marker"
+  val filled = bytes (soi @ [0xFF] @ sof0 @ [0xFF,0xFF,0xFF] @ sos @ eoi)
+  val () = checkBool "dimensions" (true, J.dimensions filled = SOME (320, 240))
+  val () = checkBool "frameInfo" (true, Option.isSome (J.frameInfo filled))
+  val () = checkBool "segments" (true, triples filled = [(0xD8,0,0), (0xC0,3,17), (0xDA,25,8)])
+  val () = checkBool "segments without fill"
+             (true, triples img = [(0xD8,0,0), (0xE0,2,16), (0xC0,20,17), (0xDA,39,8)])
+  val () = checkString "only fill bytes" (noSOF, failure (soi @ [0xFF,0xFF,0xFF]))
+
+  val () = section "headers end at EOI and SOS"
+  val () = checkString "SOF after EOI" (noSOF, failure (soi @ eoi @ [0x00] @ sof0))
+  val () = checkString "SOF after SOS" (noSOF, failure (soi @ sos @ sof0))
+  val () = checkBool "frameInfo after EOI" (true, J.frameInfo (bytes (soi @ eoi @ sof0)) = NONE)
+  val () = checkString "SOF without its component count" ("truncated SOF header", failure (soi @ List.take (sof0, 9)))
+  val () = checkBool "SOF with its component count"
+             (true, J.dimensions (bytes (soi @ List.take (sof0, 10))) = SOME (320, 240))
+
+  val () = section "EXIF validation"
+  fun orient tiff = J.exifOrientation (bytes (soi @ seg 0xE1 (text "Exif" @ [0,0] @ tiff) @ sof0 @ sos @ eoi))
+  val be = [0x4D,0x4D,0x00,0x2A, 0x00,0x00,0x00,0x08, 0x00,0x01]
+  val le = [0x49,0x49,0x2A,0x00, 0x08,0x00,0x00,0x00, 0x01,0x00]
+  val () = checkBool "II, SHORT" (true, orient (le @ [0x12,0x01, 3,0, 1,0,0,0, 8,0, 0,0]) = SOME 8)
+  val () = checkBool "II, LONG" (true, orient (le @ [0x12,0x01, 4,0, 1,0,0,0, 6,0,0,0]) = SOME 6)
+  val () = checkBool "MM, LONG" (true, orient (be @ [0x01,0x12, 0,4, 0,0,0,1, 0,0,0,6]) = SOME 6)
+  val () = checkBool "MM, LONG above 65535" (true, orient (be @ [0x01,0x12, 0,4, 0,0,0,1, 0,1,0,6]) = NONE)
+  val () = checkBool "value 0" (true, orient (be @ [0x01,0x12, 0,3, 0,0,0,1, 0,0, 0,0]) = NONE)
+  val () = checkBool "value 9" (true, orient (be @ [0x01,0x12, 0,3, 0,0,0,1, 0,9, 0,0]) = NONE)
+  val () = checkBool "type BYTE" (true, orient (be @ [0x01,0x12, 0,1, 0,0,0,1, 0,6, 0,0]) = NONE)
+  val () = checkBool "count 2" (true, orient (be @ [0x01,0x12, 0,3, 0,0,0,2, 0,6, 0,6]) = NONE)
+  val entry6 = [0x01,0x12, 0,3, 0,0,0,1, 0,6, 0,0]
+  val () = checkBool "bad magic"
+             (true, orient ([0x4D,0x4D,0xBE,0xEF, 0,0,0,8, 0,1] @ entry6) = NONE)
+  val () = checkBool "bad byte order"
+             (true, orient ([0x58,0x58,0x2A,0x00, 8,0,0,0, 1,0, 0x12,0x01, 3,0, 1,0,0,0, 6,0, 0,0]) = NONE)
+  val () = checkBool "IFD offset 0x80000000"
+             (true, orient ([0x4D,0x4D,0x00,0x2A, 0x80,0,0,0, 0,1] @ entry6) = NONE)
+  val () = checkBool "IFD outside the segment"
+             (true, orient ([0x4D,0x4D,0x00,0x2A, 0,0,0x7F,0xFF, 0,1] @ entry6) = NONE)
+
+  val () = section "metadata in a later APPn"
+  val xmp = seg 0xE1 (text "http://ns.adobe.com/xap/1.0/" @ [0] @ text "<x/>")
+  val avi = seg 0xE0 (text "AVI1" @ List.tabulate (10, fn _ => 0))
+  val () = checkBool "Exif after XMP"
+             (true, J.exifOrientation (bytes (soi @ xmp @ app1 @ sof0 @ sos)) = SOME 6)
+  val () = checkBool "XMP only" (true, J.exifOrientation (bytes (soi @ xmp @ sof0 @ sos)) = NONE)
+  val () = checkBool "JFIF after AVI1"
+             (true, Option.map #xDensity (J.jfif (bytes (soi @ avi @ app0 @ sof0))) = SOME 72)
+
 in Harness.run () end end
